@@ -57,6 +57,10 @@ python manage.py sync_emails   # fetches what already arrived; Celery beat repea
 
 Celery runs the syncs, the forwarding and the retries (`tasks.py`).
 
+Give the app a key that can do only this: a Telnyx API key with a scope (IAM enabled) of `email.send`,
+`email_inbox.list`, `email_inbox_message.list`, `email_inbox_message.forward`, `email_draft.create_reply` and
+`email_draft.send`. Setting up the domain's webhook (`telnyx_email_webhook`) needs a broader key, once.
+
 ## Upgrading from 0.0.x
 
 `EmailAddress` is now `Mailbox` (migration 0005 renames it and keeps the data). IMAP IDLE is gone: IMAP
