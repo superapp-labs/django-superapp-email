@@ -1,45 +1,64 @@
+"""Background work: syncing mailboxes, forwarding received mail, retrying emails left queued.
+
+Tasks take ids only (JSON), never email content.
+"""
+import logging
+from datetime import timedelta
+
 from celery import shared_task
-from superapp.apps.email.services.sync import EmailSyncService
-from superapp.apps.email.services.delivery import EmailDeliveryService
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+STUCK_AFTER = timedelta(minutes=2)
 
 
 @shared_task
-def sync_all_email_accounts():
-    """
-    Synchronize all email accounts
-    """
-    service = EmailSyncService()
-    service.sync_all_accounts()
+def sync_mailbox(mailbox_id: str):
+    from .models import Mailbox
+    from .services import inbound
+    mailbox = Mailbox.objects.filter(pk=mailbox_id, is_active=True).first()
+    return {'new': inbound.sync(mailbox)} if mailbox else {'new': 0}
 
 
 @shared_task
-def sync_email_account(email_address_id):
-    """
-    Synchronize a specific email account
-    
-    Args:
-        email_address_id: UUID of the email address to sync
-    """
-    service = EmailSyncService(email_address_id=email_address_id)
-    service.sync_all_accounts()
+def sync_all_mailboxes():
+    from .models import Mailbox, Receiving
+    from .services import inbound
+    new = {}
+    for mailbox in Mailbox.objects.filter(is_active=True).exclude(receiving=Receiving.NONE):
+        try:
+            new[mailbox.email] = inbound.sync(mailbox)
+        except Exception as error:
+            logger.error('Syncing %s failed: %s', mailbox.email, error)
+    return new
+
+
+@shared_task(bind=True, max_retries=5, default_retry_delay=120)
+def forward_email(self, email_id: str):
+    from .models import Email
+    from .services import forwarding
+    email_obj = Email.objects.select_related('mailbox').filter(pk=email_id).first()
+    if email_obj is None:
+        return {'forwarded_to': []}
+    try:
+        return {'forwarded_to': forwarding.forward_received(email_obj)}
+    except Exception as error:
+        logger.warning('Forwarding %s failed: %s', email_id, error)
+        raise self.retry(exc=error)
 
 
 @shared_task
-def deliver_pending_emails():
-    """
-    Deliver all pending outgoing emails
-    """
-    service = EmailDeliveryService()
-    service.deliver_pending_emails()
-
-
-@shared_task
-def deliver_email(email_id):
-    """
-    Deliver a specific email
-    
-    Args:
-        email_id: UUID of the email to deliver
-    """
-    service = EmailDeliveryService(email_id=email_id)
-    service.deliver_pending_emails()
+def deliver_queued():
+    """Sends emails still queued a while after they were created (a worker stopped mid-send)."""
+    from .models import Email, Status
+    from .services import outbox
+    stuck = Email.objects.filter(status=Status.QUEUED, updated_at__lt=timezone.now() - STUCK_AFTER)
+    delivered = 0
+    for email_obj in stuck.select_related('mailbox')[:100]:
+        try:
+            outbox.deliver(email_obj)
+            delivered += 1
+        except Exception as error:
+            logger.error('Queued email %s not sent: %s', email_obj.pk, error)
+    return {'delivered': delivered}

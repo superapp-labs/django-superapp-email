@@ -1,1 +1,1 @@
-default_app_config = 'superapp.apps.email.apps.AppConfig'
+"""Email for a SuperApp: mailboxes with connectors (Telnyx, SMTP, IMAP), an inbox in the admin, EMAIL_BACKEND."""

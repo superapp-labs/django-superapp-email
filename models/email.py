@@ -1,134 +1,111 @@
 import uuid
+
 from django.db import models
+from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
-from django.db.models.signals import post_save
-from django.dispatch import receiver
-from django.utils import timezone
+
+
+class Direction(models.TextChoices):
+    INCOMING = 'incoming', _('Incoming')
+    OUTGOING = 'outgoing', _('Outgoing')
+
+
+class Status(models.TextChoices):
+    DRAFT = 'draft', _('Draft')
+    QUEUED = 'queued', _('Queued')
+    SENDING = 'sending', _('Sending')
+    SENT = 'sent', _('Sent')
+    DELIVERED = 'delivered', _('Delivered')
+    BOUNCED = 'bounced', _('Not delivered')
+    FAILED = 'failed', _('Failed')
+    RECEIVED = 'received', _('Received')
+
+
+class Kind(models.TextChoices):
+    NEW = '', _('New email')
+    REPLY = 'reply', _('Reply')
+    REPLY_ALL = 'reply_all', _('Reply all')
+    FORWARD = 'forward', _('Forward')
 
 
 class Email(models.Model):
-    """
-    Email model for storing sent and received emails
-    """
-    DIRECTION_CHOICES = (
-        ('incoming', _('Incoming')),
-        ('outgoing', _('Outgoing')),
-    )
-    
-    STATUS_CHOICES = (
-        ('draft', _('Draft')),
-        ('sending', _('Sending')),
-        ('sent', _('Sent')),
-        ('delivered', _('Delivered')),
-        ('failed', _('Failed')),
-        ('received', _('Received')),
-    )
-    
+    """One email: received, sent, or a draft. Its content is data only: never run, never a template."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(_("created at"), auto_now_add=True)
     updated_at = models.DateTimeField(_("updated at"), auto_now=True)
-    
-    email_address = models.ForeignKey(
-        'email.EmailAddress',
-        on_delete=models.CASCADE,
-        related_name='emails',
-        verbose_name=_("email address")
+
+    mailbox = models.ForeignKey(
+        'email.Mailbox', on_delete=models.CASCADE, related_name='emails', verbose_name=_("mailbox"),
     )
-    
-    # Thread reference
     thread = models.ForeignKey(
-        'email.Thread',
-        on_delete=models.CASCADE,
-        related_name='emails',
-        null=True,
-        blank=True,
-        verbose_name=_("thread")
+        'email.Thread', on_delete=models.CASCADE, related_name='emails', null=True, blank=True,
+        verbose_name=_("conversation"),
     )
-    
-    direction = models.CharField(
-        _("direction"),
-        max_length=10,
-        choices=DIRECTION_CHOICES,
-        default='outgoing'
+    direction = models.CharField(_("direction"), max_length=10, choices=Direction.choices, default=Direction.OUTGOING)
+    status = models.CharField(_("status"), max_length=10, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    kind = models.CharField(_("kind"), max_length=10, choices=Kind.choices, default=Kind.NEW, blank=True)
+    parent = models.ForeignKey(
+        'self', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+        verbose_name=_("replies to or forwards"),
     )
-    
-    status = models.CharField(
-        _("status"),
-        max_length=10,
-        choices=STATUS_CHOICES,
-        default='draft'
-    )
-    
-    message_id = models.CharField(_("message ID"), max_length=255, blank=True)
+
+    message_id = models.CharField(_("message ID"), max_length=255, blank=True, db_index=True)
     in_reply_to = models.CharField(_("in reply to"), max_length=255, blank=True)
     references = models.TextField(_("references"), blank=True)
-    
-    # Sender and recipients
+    provider_id = models.CharField(_("provider message ID"), max_length=64, blank=True, db_index=True)
+
     from_email = models.EmailField(_("from email"))
     from_name = models.CharField(_("from name"), max_length=255, blank=True)
-    to_emails = models.JSONField(_("to emails"), default=list)  # List of email addresses
-    cc_emails = models.JSONField(_("cc emails"), default=list, blank=True)  # List of email addresses
-    bcc_emails = models.JSONField(_("bcc emails"), default=list, blank=True)  # List of email addresses
-    
-    # Content
-    subject = models.CharField(_("subject"), max_length=255)
-    body_text = models.TextField(_("body text"), blank=True)
-    body_html = models.TextField(_("body HTML"), blank=True)
-    
-    # Attachments can be handled through a separate model or file field
-    attachments = models.JSONField(_("attachments"), default=list, blank=True)  # List of attachment metadata
-    
-    # Metadata
+    to_emails = models.JSONField(_("to"), default=list)
+    cc_emails = models.JSONField(_("cc"), default=list, blank=True)
+    bcc_emails = models.JSONField(_("bcc"), default=list, blank=True)
+    reply_to_emails = models.JSONField(_("reply to"), default=list, blank=True)
+
+    subject = models.CharField(_("subject"), max_length=255, blank=True)
+    body_text = models.TextField(_("text"), blank=True)
+    body_html = models.TextField(_("HTML"), blank=True)
     headers = models.JSONField(_("headers"), default=dict, blank=True)
     metadata = models.JSONField(_("metadata"), default=dict, blank=True)
-    
-    # Timestamps
+    is_private = models.BooleanField(
+        _("private"), default=False,
+        help_text=_("Sign-in codes and links: the content is never shown and is deleted once sent."),
+    )
+
+    delivery = models.JSONField(_("delivery per recipient"), default=dict, blank=True)
     sent_at = models.DateTimeField(_("sent at"), null=True, blank=True)
     delivered_at = models.DateTimeField(_("delivered at"), null=True, blank=True)
-    
-    # Error handling
+    received_at = models.DateTimeField(_("received at"), null=True, blank=True)
+    read_at = models.DateTimeField(_("read at"), null=True, blank=True)
     error_message = models.TextField(_("error message"), blank=True)
     error_code = models.CharField(_("error code"), max_length=50, blank=True)
-    
-    # For incoming emails, reference to the contact
+
     contact = models.ForeignKey(
-        'email.Contact',
-        on_delete=models.SET_NULL,
-        related_name='emails',
-        null=True,
-        blank=True,
-        verbose_name=_("contact")
+        'email.Contact', on_delete=models.SET_NULL, related_name='emails', null=True, blank=True,
+        verbose_name=_("contact"),
     )
-    
-    # Raw email data
-    raw_message = models.TextField(_("raw message"), blank=True)
-    
+
     class Meta:
         verbose_name = _("email")
         verbose_name_plural = _("emails")
         ordering = ['-created_at']
-    
+        constraints = [
+            models.UniqueConstraint(
+                fields=['mailbox', 'provider_id'], condition=~Q(provider_id=''), name='email_unique_provider_id',
+            ),
+        ]
+
     def __str__(self):
         return f"{self.subject} ({self.get_direction_display()})"
-    
-    def save(self, *args, **kwargs):
-        # If this is a new outgoing email without a thread, create one
-        if not self.pk and self.direction == 'outgoing' and not self.thread:
-            from superapp.apps.email.models import Thread
-            
-            # Create a new thread
-            thread = Thread.objects.create(
-                subject=self.subject,
-                participants=self.to_emails + ([self.from_email] if self.from_email else []),
-                email_address=self.email_address,
-                contact=self.contact,
-                last_message_at=timezone.now()
-            )
-            self.thread = thread
-        
-        # If this is a new email with a thread, update the thread's last_message_at
-        elif self.thread:
-            self.thread.last_message_at = timezone.now()
-            self.thread.save(update_fields=['last_message_at', 'updated_at'])
-        
-        super().save(*args, **kwargs)
+
+    @property
+    def is_incoming(self) -> bool:
+        return self.direction == Direction.INCOMING
+
+    @property
+    def is_draft(self) -> bool:
+        return self.status == Status.DRAFT
+
+    @property
+    def recipients(self) -> list[str]:
+        return [*self.to_emails, *self.cc_emails, *self.bcc_emails]
