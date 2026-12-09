@@ -24,8 +24,8 @@ Email for a SuperApp: mailboxes that send and receive through connectors, an inb
   a PNG, JPEG, GIF or WebP show inline; every other file downloads, with `nosniff` and a sandbox CSP.
 - Telnyx webhooks are read only with a valid Ed25519 signature less than 5 minutes old, and a received mail
   is never taken from the webhook: it only starts a sync that reads the mail from the Telnyx API.
-- Bodies and files of received mail are fetched only over https from `telnyx.com`/`telnyxstorage.com`, without
-  redirects and within size limits.
+- Bodies and files of received mail are fetched only over https from Telnyx's hosts (`telnyx.com`,
+  `telnyxstorage.com`, `telnyxcloudstorage.com`), without redirects and within size limits.
 
 ## Install
 
