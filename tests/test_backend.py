@@ -2,7 +2,8 @@ from django.core import mail
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.test import TestCase, override_settings
 
-from superapp.apps.email.models import Direction, Email, Status
+from superapp.apps.email.models import Direction, Email, Mailbox, Status
+from superapp.apps.email.services import outbox
 from superapp.apps.email.tests.helpers import STORAGE_PATH, FakeResponse, mailbox, telnyx_api
 
 BACKEND = 'superapp.apps.email.backend.EmailBackend'
@@ -70,10 +71,33 @@ class PlatformEmailTests(TestCase):
         self.assertIn('10007', email_obj.error_message)
 
 
+    def test_a_private_email_that_fails_keeps_nothing_and_is_not_resent(self):
+        patches, _calls = telnyx_api({'POST /email_messages': FakeResponse(500, {'errors': []})})
+        patches.start()
+        self.addCleanup(patches.stop)
+        message = EmailMultiAlternatives('Your code', 'Code: 123456', None, ['ana@example.com'],
+                                         headers={'X-Email-Private': '1'})
+        with self.assertRaises(Exception):
+            message.send()
+        email_obj = Email.objects.get()
+        self.assertEqual((email_obj.status, email_obj.body_text), (Status.FAILED, ''))
+        with self.assertRaises(ValueError):
+            outbox.deliver(email_obj)
+
+
 @override_settings(EMAIL_BACKEND=BACKEND, SUPERAPP_EMAIL_FALLBACK_BACKEND='django.core.mail.backends.locmem.EmailBackend')
-class NoMailboxTests(TestCase):
+class FallbackTests(TestCase):
+    def send(self):
+        return get_connection().send_messages([EmailMultiAlternatives('Hi', 'Body', None, ['ana@example.com'])])
+
     def test_without_a_mailbox_mail_goes_to_the_fallback(self):
-        sent = get_connection().send_messages([EmailMultiAlternatives('Hi', 'Body', None, ['ana@example.com'])])
-        self.assertEqual(sent, 1)
+        Mailbox.objects.all().delete()
+        self.assertEqual(self.send(), 1)
         self.assertEqual(len(mail.outbox), 1)
         self.assertFalse(Email.objects.exists())
+
+    @override_settings(TELNYX_API_KEY='')
+    def test_a_telnyx_mailbox_without_a_key_uses_the_fallback(self):
+        mailbox()
+        self.assertEqual(self.send(), 1)
+        self.assertEqual(len(mail.outbox), 1)

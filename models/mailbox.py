@@ -73,6 +73,11 @@ class Mailbox(models.Model):
     def __str__(self):
         return f"{self.name} <{self.email}>" if self.name else self.email
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.is_default:  # one default mailbox
+            Mailbox.objects.exclude(pk=self.pk).filter(is_default=True).update(is_default=False)
+
     @property
     def domain(self) -> str:
         return self.email.rsplit('@', 1)[-1].lower()

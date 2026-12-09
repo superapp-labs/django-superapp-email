@@ -40,7 +40,8 @@ def create(mailbox: Mailbox, *, to=(), subject: str = '', text: str = '', html: 
 
 def deliver(email_obj: Email) -> Email:
     """Sends a queued (or failed) email once; raises the connector's error after recording it."""
-    claimed = Email.objects.filter(pk=email_obj.pk, status__in=[Status.QUEUED, Status.FAILED]).update(
+    waiting = [Status.QUEUED] if email_obj.is_private else [Status.QUEUED, Status.FAILED]
+    claimed = Email.objects.filter(pk=email_obj.pk, status__in=waiting).update(
         status=Status.SENDING, error_message='', updated_at=timezone.now(),
     )
     if not claimed:
@@ -51,16 +52,17 @@ def deliver(email_obj: Email) -> Email:
     except Exception as error:
         email_obj.status = Status.FAILED
         email_obj.error_message = str(error)[:2000]
-        email_obj.save(update_fields=['status', 'error_message', 'updated_at'])
         raise
-    email_obj.status = Status.SENT
-    email_obj.sent_at = timezone.now()
-    email_obj.provider_id = result.provider_id[:64]
-    email_obj.message_id = (result.message_id or email_obj.message_id)[:255]
-    if email_obj.is_private:
-        email_obj.body_text = email_obj.body_html = ''
-        attachments.delete_all(email_obj)
-    email_obj.save()
+    else:
+        email_obj.status = Status.SENT
+        email_obj.sent_at = timezone.now()
+        email_obj.provider_id = result.provider_id[:64]
+        email_obj.message_id = (result.message_id or email_obj.message_id)[:255]
+    finally:
+        if email_obj.is_private:  # sent or not, a sign-in code is never kept (nor sent again)
+            email_obj.body_text = email_obj.body_html = ''
+            attachments.delete_all(email_obj)
+        email_obj.save()
     threads.add(email_obj.thread, email_obj)
     return email_obj
 

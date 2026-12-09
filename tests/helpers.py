@@ -23,6 +23,8 @@ def memory_storage():
 
 
 def mailbox(**fields) -> Mailbox:
+    """The only mailbox, and the default one (a project's migrations may have made others)."""
+    Mailbox.objects.all().delete()
     values = {'email': 'contact@mail.example.org', 'name': 'Example', 'is_default': True,
               'telnyx_inbox_id': 'inbox-1', **fields}
     return Mailbox.objects.create(**values)

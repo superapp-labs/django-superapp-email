@@ -6,7 +6,6 @@ evaluated, converted or opened; the inbox shows them through safe_html and the a
 import logging
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from .. import connectors, signals
@@ -17,18 +16,14 @@ from . import attachments, contacts, threads
 logger = logging.getLogger(__name__)
 
 
-def is_known(mailbox: Mailbox, *, provider_id: str = '', message_id: str = '') -> bool:
-    query = Q()
-    if provider_id:
-        query |= Q(provider_id=provider_id)
-    if message_id:
-        query |= Q(message_id=message_id, direction=Direction.INCOMING)
-    return bool(query) and Email.objects.filter(mailbox=mailbox).filter(query).exists()
+def is_known(mailbox: Mailbox, provider_id: str) -> bool:
+    """Whether the message is stored, by the id its provider gave it: never by a header the sender chose."""
+    return bool(provider_id) and Email.objects.filter(mailbox=mailbox, provider_id=provider_id).exists()
 
 
 def receive(mailbox: Mailbox, message: InboundMessage, *, forward: bool = True) -> Email | None:
     """Stores a received message once; None when it was already stored."""
-    if is_known(mailbox, provider_id=message.provider_id, message_id=message.message_id):
+    if is_known(mailbox, message.provider_id):
         return None
     try:
         with transaction.atomic():
@@ -95,7 +90,7 @@ def sync(mailbox: Mailbox) -> int:
     started = timezone.now()
     count, all_loaded = 0, True
     for candidate in connectors.fetch_new(mailbox):
-        if is_known(mailbox, provider_id=candidate.provider_id):
+        if is_known(mailbox, candidate.provider_id):
             continue
         try:
             message = candidate.load()

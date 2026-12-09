@@ -25,7 +25,6 @@ class Command(BaseCommand):
         if options['forward_to'] or options['no_forward']:
             mailbox.forward_to = '\n'.join(options['forward_to'] or [])
         if options['default']:
-            Mailbox.objects.exclude(pk=mailbox.pk).update(is_default=False)
             mailbox.is_default = True
         mailbox.save()
         verb = 'Created' if created else 'Updated'

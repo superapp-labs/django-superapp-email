@@ -7,7 +7,8 @@ and are never sent:
 - `X-Email-Private: 1` for sign-in codes and links: the content is never shown and is deleted once sent.
 - `X-Email-Thread: <conversation id>` puts the email in an existing conversation.
 
-With no mailbox at all (a new install, a laptop), mail goes to SUPERAPP_EMAIL_FALLBACK_BACKEND.
+When no mailbox can send it (none yet, or its connector has no key or server, as on a laptop), mail goes to
+SUPERAPP_EMAIL_FALLBACK_BACKEND, the console by default.
 """
 import logging
 import uuid
@@ -18,6 +19,7 @@ from django.conf import settings
 from django.core.mail import get_connection
 from django.core.mail.backends.base import BaseEmailBackend
 
+from . import connectors
 from .models import Mailbox, Thread
 from .services import attachments, mailboxes, mime, outbox, safe_html
 
@@ -75,16 +77,19 @@ def store(message, mailbox: Mailbox):
 
 
 class EmailBackend(BaseEmailBackend):
+    def _fallback(self, message) -> int:
+        logger.warning('No mailbox can send %r: it goes to the fallback backend', message.subject)
+        backend = getattr(settings, 'SUPERAPP_EMAIL_FALLBACK_BACKEND', DEFAULT_FALLBACK)
+        return get_connection(backend, fail_silently=self.fail_silently).send_messages([message])
+
     def send_messages(self, email_messages):
-        if not Mailbox.objects.filter(is_active=True).exists():
-            fallback = getattr(settings, 'SUPERAPP_EMAIL_FALLBACK_BACKEND', DEFAULT_FALLBACK)
-            return get_connection(fallback, fail_silently=self.fail_silently).send_messages(email_messages)
         sent = 0
         for message in email_messages:
+            mailbox = mailboxes.for_sender(message.from_email)
+            if mailbox is None or not connectors.is_ready(mailbox):
+                sent += self._fallback(message)
+                continue
             try:
-                mailbox = mailboxes.for_sender(message.from_email)
-                if mailbox is None:
-                    raise ValueError(f'No mailbox sends as {message.from_email!r} and none is the default')
                 outbox.deliver(store(message, mailbox))
                 sent += 1
             except Exception:
