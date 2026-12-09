@@ -1,36 +1,18 @@
 from django.core.management.base import BaseCommand
-from superapp.apps.email.services.sync import EmailSyncService
-from superapp.apps.email.models import EmailAddress
+
+from superapp.apps.email.models import Mailbox, Receiving
+from superapp.apps.email.services import inbound
 
 
 class Command(BaseCommand):
-    help = 'Synchronize emails from IMAP servers'
+    help = 'Fetches new mail of every receiving mailbox (or one, by address) from its connector'
 
     def add_arguments(self, parser):
-        parser.add_argument(
-            '--email-address-id',
-            type=str,
-            help='UUID of the email address to sync (optional)'
-        )
+        parser.add_argument('--mailbox', help='Only this mailbox, by its address')
 
     def handle(self, *args, **options):
-        email_address_id = options.get('email_address_id')
-        
-        if email_address_id:
-            try:
-                email_address = EmailAddress.objects.get(id=email_address_id)
-                self.stdout.write(f"Syncing emails for {email_address.email}...")
-                service = EmailSyncService(
-                    email_address_id=email_address_id,
-                    force_tls=options.get('force_tls', False),
-                    force_ssl=options.get('force_ssl', False)
-                )
-                service.sync_all_accounts()
-                self.stdout.write(self.style.SUCCESS(f"Successfully synced emails for {email_address.email}"))
-            except EmailAddress.DoesNotExist:
-                self.stdout.write(self.style.ERROR(f"Email address with ID {email_address_id} does not exist"))
-        else:
-            self.stdout.write("Syncing emails for all active email addresses...")
-            service = EmailSyncService()
-            service.sync_all_accounts()
-            self.stdout.write(self.style.SUCCESS("Successfully synced emails for all active email addresses"))
+        mailboxes = Mailbox.objects.filter(is_active=True).exclude(receiving=Receiving.NONE)
+        if options['mailbox']:
+            mailboxes = mailboxes.filter(email__iexact=options['mailbox'])
+        for mailbox in mailboxes:
+            self.stdout.write(f'{mailbox.email}: {inbound.sync(mailbox)} new')
