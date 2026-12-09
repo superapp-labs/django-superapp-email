@@ -11,8 +11,9 @@ Email for a SuperApp: mailboxes that send and receive through connectors, an inb
   reply, reply all, forward, new emails, drafts, attachments, and each recipient's delivery status.
 - **The platform's mail.** `send_mail()` and `EmailMessage(...).send()` anywhere are stored in the sender's
   mailbox (by address, else the default one), sent by its connector, and show in Sent. The header
-  `X-Email-Private: 1` marks sign-in codes and links: never shown, deleted once sent. With no mailbox,
-  mail goes to `SUPERAPP_EMAIL_FALLBACK_BACKEND` (the console by default).
+  `X-Email-Private: 1` marks sign-in codes and links: never shown, deleted once sent. With `DEBUG` on,
+  mail no mailbox can send (none, or no key) goes to `SUPERAPP_EMAIL_FALLBACK_BACKEND` (the console); in
+  production it raises, so a sign-in code never lands in a log.
 - **`email_received`** (`superapp.apps.email.signals`) fires once per email stored.
 
 ## Safety

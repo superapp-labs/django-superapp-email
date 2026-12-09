@@ -2,6 +2,7 @@ from django.core import mail
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.test import TestCase, override_settings
 
+from superapp.apps.email.backend import NoMailboxCanSend
 from superapp.apps.email.models import Direction, Email, Mailbox, Status
 from superapp.apps.email.services import outbox
 from superapp.apps.email.tests.helpers import STORAGE_PATH, FakeResponse, mailbox, telnyx_api
@@ -85,10 +86,12 @@ class PlatformEmailTests(TestCase):
             outbox.deliver(email_obj)
 
 
-@override_settings(EMAIL_BACKEND=BACKEND, SUPERAPP_EMAIL_FALLBACK_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+@override_settings(EMAIL_BACKEND=BACKEND, DEBUG=True,
+                   SUPERAPP_EMAIL_FALLBACK_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class FallbackTests(TestCase):
-    def send(self):
-        return get_connection().send_messages([EmailMultiAlternatives('Hi', 'Body', None, ['ana@example.com'])])
+    def send(self, **kwargs):
+        message = EmailMultiAlternatives('Hi', 'Body', None, ['ana@example.com'], **kwargs)
+        return get_connection().send_messages([message])
 
     def test_without_a_mailbox_mail_goes_to_the_fallback(self):
         Mailbox.objects.all().delete()
@@ -101,3 +104,16 @@ class FallbackTests(TestCase):
         mailbox()
         self.assertEqual(self.send(), 1)
         self.assertEqual(len(mail.outbox), 1)
+
+    @override_settings(DEBUG=False, TELNYX_API_KEY='')
+    def test_in_production_a_mailbox_that_cannot_send_raises_and_logs_nothing(self):
+        mailbox()
+        with self.assertRaises(NoMailboxCanSend):
+            self.send(headers={'X-Email-Private': '1'})
+        self.assertEqual(mail.outbox, [])
+
+    def test_the_fallback_never_gets_the_internal_headers(self):
+        Mailbox.objects.all().delete()
+        self.send(headers={'X-Email-Private': '1', 'X-Email-Thread': 'x'})
+        self.assertNotIn('X-Email-Private', mail.outbox[0].extra_headers)
+        self.assertNotIn('X-Email-Thread', mail.outbox[0].extra_headers)

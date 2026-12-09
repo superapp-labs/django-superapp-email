@@ -7,8 +7,9 @@ and are never sent:
 - `X-Email-Private: 1` for sign-in codes and links: the content is never shown and is deleted once sent.
 - `X-Email-Thread: <conversation id>` puts the email in an existing conversation.
 
-When no mailbox can send it (none yet, or its connector has no key or server, as on a laptop), mail goes to
-SUPERAPP_EMAIL_FALLBACK_BACKEND, the console by default.
+With DEBUG on, mail no mailbox can send (none yet, or its connector has no key or server, as on a laptop) goes
+to SUPERAPP_EMAIL_FALLBACK_BACKEND, the console by default. In production it raises instead: a sign-in code
+must never end up in a log.
 """
 import logging
 import uuid
@@ -76,9 +77,17 @@ def store(message, mailbox: Mailbox):
     return email_obj
 
 
+class NoMailboxCanSend(Exception):
+    """No active mailbox matches the sender, or its connector has no key or server."""
+
+
 class EmailBackend(BaseEmailBackend):
     def _fallback(self, message) -> int:
-        logger.warning('No mailbox can send %r: it goes to the fallback backend', message.subject)
+        if not settings.DEBUG:
+            raise NoMailboxCanSend(f'No mailbox can send {message.subject!r}: check the mailboxes and TELNYX_API_KEY')
+        for header in (PRIVATE_HEADER, THREAD_HEADER):
+            message.extra_headers.pop(header, None)
+        logger.warning('No mailbox can send %r: it goes to the fallback backend (DEBUG)', message.subject)
         backend = getattr(settings, 'SUPERAPP_EMAIL_FALLBACK_BACKEND', DEFAULT_FALLBACK)
         return get_connection(backend, fail_silently=self.fail_silently).send_messages([message])
 
@@ -86,10 +95,10 @@ class EmailBackend(BaseEmailBackend):
         sent = 0
         for message in email_messages:
             mailbox = mailboxes.for_sender(message.from_email)
-            if mailbox is None or not connectors.is_ready(mailbox):
-                sent += self._fallback(message)
-                continue
             try:
+                if mailbox is None or not connectors.is_ready(mailbox):
+                    sent += self._fallback(message)
+                    continue
                 outbox.deliver(store(message, mailbox))
                 sent += 1
             except Exception:
